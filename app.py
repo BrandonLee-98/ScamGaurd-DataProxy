@@ -1573,12 +1573,3 @@ with tab_safety:
         """,
         unsafe_allow_html=True,
     )
-
-    st.markdown("---")
-    st.markdown("#### 🎓 Course Project Information (ITAI 2376 - Section 14562)")
-    st.markdown(
-        "- **Project Title:** ScamGuard AI — Interactive Learning Companion & Security Assistant for Seniors (Option 4)\n"
-        "- **Team Name:** Data Proxy\n"
-        "- **Architecture:** LangChain Tool-Calling Agent (`gpt-4o-mini`), Intent Router, Tavily Search API + JSON Fallback, Weighted Safety Analyzer, Pydantic Adaptive Memory\n"
-        "- **Group Members:** Brandon Matias, Elijah Raines, Jonah Joseph, Fifehanmi Ogedengbe, and Justin Davis"
-    )
