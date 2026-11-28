@@ -212,7 +212,7 @@ TRAINING_SCENARIOS = [
 ]
 
 # ---------------------------------------------------------------------------
-# 3. API KEY MANAGEMENT & SAFETY GUARDRAILS
+# 3. API KEY MANAGEMENT, WEIGHTED RISK SCORER & SAFETY GUARDRAILS
 # ---------------------------------------------------------------------------
 def sync_environment_keys():
     """Safely loads API keys from Streamlit secrets or environment variables."""
@@ -267,6 +267,184 @@ def validate_and_screen_input(text: str) -> tuple[bool, str]:
     return True, "OK"
 
 
+def assess_weighted_risk(text: str, raw_safety: dict, ai_explanation: str | None = None) -> dict:
+    """
+    Multi-Level Weighted Risk Scoring & Contextual Fusion Engine:
+    Weighs severity across coercion demands, spoofed URLs, urgency tactics,
+    everyday low-weight keywords (like 'update'), benign policy language,
+    and the LLM's contextual assessment into 4 calibrated tiers:
+      - LOW RISK (0-19)
+      - CAUTION (20-44)
+      - HIGH RISK (45-74)
+      - CRITICAL THREAT (75-100)
+    """
+    text_lower = text.lower()
+    score = 0
+    breakdown = []
+    detected_flags = list(raw_safety.get("flags_detected", []))
+
+    # 1. Critical Coercion & Untraceable Payment Demands (+45 pts each)
+    critical_rules = [
+        (r"\b(?:apple\s+|target\s+|google\s+play\s+)?gift\s*cards?\b", "Gift card payment demand", 45),
+        (r"\b(?:wire\s+transfer|western\s+union|moneygram|bitcoin|cryptocurrency|crypto)\b", "Untraceable payment demand", 45),
+        (r"\b(?:arrest\s+warrant|warrant|police\s+dispatch|under\s+arrest|jail)\b", "Arrest / legal threat", 45),
+        (r"\b(?:social\s+security|ssn|routing\s+number|debit\s+card\s+pin|remote\s+access)\b", "Credential / remote access request", 45),
+    ]
+    for pat, label, weight in critical_rules:
+        matches = re.findall(pat, text_lower)
+        if matches:
+            score += weight
+            if matches[0] not in [f.lower() for f in detected_flags]:
+                detected_flags.append(matches[0])
+            breakdown.append({"indicator": matches[0], "category": label, "weight": f"+{weight} pts"})
+
+    # 2. URLs & Lookalike Phishing Domains (+30 to +50 pts)
+    urls = re.findall(r"http[s]?://[^\s<>\"\']+", text, re.IGNORECASE)
+    suspicious_url = False
+    for url in urls:
+        u_low = url.lower()
+        is_spoofed = (
+            u_low.startswith("http://")
+            or any(tok in u_low for tok in ["verify", "secure", "login", "alert", "track-parcel", "account-", "signin", "reschedule"])
+            or u_low.count("-") >= 2
+        )
+        pts = 50 if is_spoofed else 30
+        if is_spoofed:
+            suspicious_url = True
+        score += pts
+        if url not in detected_flags:
+            detected_flags.append(url)
+        breakdown.append({
+            "indicator": url,
+            "category": "Spoofed / unencrypted URL" if is_spoofed else "External link (verify domain)",
+            "weight": f"+{pts} pts",
+        })
+
+    # 3. Account Lockout, Malware Scare & High-Pressure Urgency (+25 pts each)
+    urgency_rules = [
+        (r"\b(?:account\s+(?:is\s+|will\s+be\s+)?(?:locked|suspended|closed)|suspended)\b", "Account lockout threat", 25),
+        (r"\b(?:trojan|virus|infected|hacked|compromised|unauthorized\s+login)\b", "Fake malware / security alarm", 25),
+        (r"\b(?:within\s+\d+\s+hours?|final\s+notice|act\s+now|immediately|urgent(?:\s+alert)?)\b", "Artificial time pressure", 25),
+        (r"\b(?:don\'t\s+tell|do\s+not\s+tell|keep\s+this\s+secret)\b", "Secrecy / isolation tactic", 30),
+    ]
+    urgency_hit = False
+    for pat, label, weight in urgency_rules:
+        matches = re.findall(pat, text_lower)
+        if matches:
+            urgency_hit = True
+            score += weight
+            if matches[0] not in [f.lower() for f in detected_flags]:
+                detected_flags.append(matches[0])
+            breakdown.append({"indicator": matches[0], "category": label, "weight": f"+{weight} pts"})
+
+    # 4. Phone Numbers (+15 pts standalone, +25 pts when paired with urgency/URL)
+    phones = re.findall(r"\b(?:\+?1[-.\s]?)?\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}\b", text)
+    for ph in dict.fromkeys(phones):
+        pts = 25 if (urgency_hit or suspicious_url) else 15
+        score += pts
+        if ph not in detected_flags:
+            detected_flags.append(ph)
+        breakdown.append({"indicator": ph, "category": "Callback phone number", "weight": f"+{pts} pts"})
+
+    # 5. Multi-Vector Combination Bonus (+20 pts when lure + action link/phone combine)
+    if (urls or phones) and urgency_hit:
+        score += 20
+        breakdown.append({
+            "indicator": "Urgency + Link/Phone Synergy",
+            "category": "Multi-vector phishing combination",
+            "weight": "+20 pts",
+        })
+
+    # 6. Low-Weight Everyday Words (+6 pts each, capped at +12 pts total)
+    # Prevents benign words like "update" in a Google Terms email from triggering High Risk
+    weak_matches = re.findall(r"\b(update|updated|verify|confirm|bank|account|prize|winner|package|delivery)\b", text_lower)
+    accounted_lower = {item["indicator"].lower() for item in breakdown}
+    weak_pts = 0
+    for w in dict.fromkeys(weak_matches):
+        if w not in accounted_lower and weak_pts < 12:
+            score += 6
+            weak_pts += 6
+            if w not in [f.lower() for f in detected_flags]:
+                detected_flags.append(w)
+            breakdown.append({
+                "indicator": w,
+                "category": "Everyday contextual word (low weight)",
+                "weight": "+6 pts",
+            })
+
+    # 7. Benign Informational / Policy Notice Offset (-12 pts if no severe scam signals)
+    benign_phrases = [
+        "terms of service",
+        "privacy policy",
+        "won't affect",
+        "no action required",
+        "no action is required",
+        "at a glance",
+        "thank you for using",
+    ]
+    if any(bp in text_lower for bp in benign_phrases) and score < 45:
+        offset = min(score, 12)
+        if offset > 0:
+            score -= offset
+            breakdown.append({
+                "indicator": "Routine policy/service phrasing",
+                "category": "Benign context adjustment",
+                "weight": f"-{offset} pts",
+            })
+
+    # 8. Contextual Reconciliation with LLM Reasoning (Prevents contradictory verdicts)
+    if ai_explanation and score < 45:
+        ai_low = ai_explanation.lower()
+        legit_cues = [
+            "appears to be legitimate",
+            "seems to be an official communication",
+            "is legitimate",
+            "not a scam",
+            "does not appear to be a scam",
+        ]
+        if any(lc in ai_low for lc in legit_cues):
+            if score >= 20:
+                breakdown.append({
+                    "indicator": "AI Agent Context Verification",
+                    "category": "LLM confirmed legitimate context",
+                    "weight": f"-{score - 12} pts",
+                })
+                score = 12
+
+    final_score = max(0, min(100, score))
+
+    if final_score >= 75:
+        tier = "CRITICAL THREAT"
+        headline = "🛑 CRITICAL THREAT — Confirmed Scam Pattern!"
+        css_class = "verdict-critical"
+        action_summary = "Do NOT reply, click any links, call numbers, or send money/gift cards."
+    elif final_score >= 45:
+        tier = "HIGH RISK"
+        headline = "🚨 HIGH RISK — Likely a Scam!"
+        css_class = "verdict-danger"
+        action_summary = "Do NOT click any links, call unknown numbers, or share personal details."
+    elif final_score >= 20:
+        tier = "CAUTION"
+        headline = "⚠️ CAUTION — Verify Before Acting"
+        css_class = "verdict-caution"
+        action_summary = "This message contains links, numbers, or cues worth double-checking via an official source first."
+    else:
+        tier = "LOW RISK"
+        headline = "✅ LOW RISK — Appears Safe"
+        css_class = "verdict-safe"
+        action_summary = "No strong scam indicators were found. Standard everyday words alone are not a threat."
+
+    return {
+        "risk_score": final_score,
+        "risk_tier": tier,
+        "headline": headline,
+        "css_class": css_class,
+        "action_summary": action_summary,
+        "flags_detected": detected_flags,
+        "breakdown": breakdown,
+    }
+
+
 @st.cache_resource
 def load_cached_agent():
     """Initializes the LangChain tool-calling agent safely."""
@@ -279,7 +457,7 @@ def load_cached_agent():
 
 
 # ---------------------------------------------------------------------------
-# 4. SESSION STATE INITIALIZATION
+# 4. SESSION STATE INITIALIZATION & WIDGET CALLBACKS
 # ---------------------------------------------------------------------------
 sync_environment_keys()
 
@@ -304,6 +482,9 @@ if "scenario_feedback" not in st.session_state:
 if "scanner_text" not in st.session_state:
     st.session_state.scanner_text = ""
 
+if "last_scan_result" not in st.session_state:
+    st.session_state.last_scan_result = None
+
 if "chat_messages" not in st.session_state:
     st.session_state.chat_messages = [
         {
@@ -316,8 +497,21 @@ if "chat_messages" not in st.session_state:
         }
     ]
 
+
+def set_scanner_example(sample_text: str):
+    """Callback to populate the scanner text area and reset stale output."""
+    st.session_state.scanner_text = sample_text
+    st.session_state.last_scan_result = None
+
+
+def clear_scanner_box():
+    """Callback to clear BOTH the text area widget and displayed scan results."""
+    st.session_state.scanner_text = ""
+    st.session_state.last_scan_result = None
+
+
 # ---------------------------------------------------------------------------
-# 5. SLEEK ADAPTIVE CSS (FULL DARK & LIGHT MODE CONTRAST + WCAG ACCESSIBILITY)
+# 5. SLEEK ADAPTIVE CSS (FULL DARK & LIGHT MODE CONTRAST + 4-TIER VERDICTS)
 # ---------------------------------------------------------------------------
 base_px = "21px" if st.session_state.font_scale == "Extra Large (21px)" else "18px"
 heading_px = "34px" if st.session_state.font_scale == "Extra Large (21px)" else "30px"
@@ -390,11 +584,25 @@ st.markdown(
         border: 1.5px solid rgba(148, 163, 184, 0.4) !important;
     }}
 
-    /* Adaptive Translucent Semantic Cards (Sleek in Dark & Light Mode) */
+    /* 4-Tier Adaptive Translucent Semantic Cards (Sleek in Dark & Light Mode) */
+    .verdict-critical {{
+        background-color: rgba(220, 38, 38, 0.16);
+        border: 1px solid rgba(248, 113, 113, 0.45);
+        border-left: 7px solid #DC2626;
+        padding: 1.35rem 1.5rem;
+        border-radius: 12px;
+        margin: 1rem 0;
+        color: inherit !important;
+    }}
+    .verdict-critical h3 {{
+        color: #F87171 !important;
+        margin-top: 0 !important;
+    }}
+
     .verdict-danger {{
         background-color: rgba(239, 68, 68, 0.12);
         border: 1px solid rgba(239, 68, 68, 0.35);
-        border-left: 6px solid #EF4444;
+        border-left: 7px solid #EF4444;
         padding: 1.35rem 1.5rem;
         border-radius: 12px;
         margin: 1rem 0;
@@ -405,10 +613,24 @@ st.markdown(
         margin-top: 0 !important;
     }}
 
+    .verdict-caution {{
+        background-color: rgba(245, 158, 11, 0.13);
+        border: 1px solid rgba(245, 158, 11, 0.40);
+        border-left: 7px solid #F59E0B;
+        padding: 1.35rem 1.5rem;
+        border-radius: 12px;
+        margin: 1rem 0;
+        color: inherit !important;
+    }}
+    .verdict-caution h3 {{
+        color: #F59E0B !important;
+        margin-top: 0 !important;
+    }}
+
     .verdict-safe {{
         background-color: rgba(16, 185, 129, 0.12);
         border: 1px solid rgba(16, 185, 129, 0.35);
-        border-left: 6px solid #10B981;
+        border-left: 7px solid #10B981;
         padding: 1.35rem 1.5rem;
         border-radius: 12px;
         margin: 1rem 0;
@@ -417,6 +639,17 @@ st.markdown(
     .verdict-safe h3 {{
         color: #10B981 !important;
         margin-top: 0 !important;
+    }}
+
+    .risk-badge {{
+        display: inline-block;
+        padding: 0.2rem 0.7rem;
+        border-radius: 8px;
+        font-size: 0.8em !important;
+        font-weight: 700;
+        background-color: rgba(148, 163, 184, 0.18);
+        border: 1px solid rgba(148, 163, 184, 0.35);
+        margin-bottom: 0.5rem;
     }}
 
     .scenario-box {{
@@ -434,23 +667,23 @@ st.markdown(
         margin-bottom: 0.45rem;
     }}
 
-    .transparency-note {{
-        background-color: rgba(100, 116, 139, 0.12);
-        border: 1px solid rgba(148, 163, 184, 0.3);
-        border-left: 6px solid #3B82F6;
-        padding: 1.1rem 1.35rem;
-        border-radius: 12px;
-        margin-top: 1rem;
-        color: inherit !important;
-    }}
-
-    /* High-Contrast Red Flag Pills */
+    /* High-Contrast Indicator Pills */
     .flag-pill {{
         display: inline-block;
-        background-color: rgba(239, 68, 68, 0.18);
+        background-color: rgba(239, 68, 68, 0.16);
         color: inherit !important;
-        border: 1px solid rgba(239, 68, 68, 0.55);
+        border: 1px solid rgba(239, 68, 68, 0.5);
         font-weight: 700;
+        padding: 0.25rem 0.75rem;
+        border-radius: 999px;
+        margin: 0.25rem 0.4rem 0.25rem 0;
+    }}
+    .flag-pill-muted {{
+        display: inline-block;
+        background-color: rgba(148, 163, 184, 0.16);
+        color: inherit !important;
+        border: 1px solid rgba(148, 163, 184, 0.4);
+        font-weight: 600;
         padding: 0.25rem 0.75rem;
         border-radius: 999px;
         margin: 0.25rem 0.4rem 0.25rem 0;
@@ -498,6 +731,7 @@ def render_pipeline_trace(
     timings_ms: dict,
     tool_logs: list[dict],
     memory_snapshot: dict,
+    risk_assessment: dict | None = None,
 ):
     """Renders an expandable under-the-hood agent execution trace for evaluators."""
     with st.expander(f"🔬 Under-the-Hood Agent Pipeline Trace — {trace_title}", expanded=st.session_state.xray_mode):
@@ -524,6 +758,16 @@ def render_pipeline_trace(
         st.caption(
             f"**Intent Classification Rule:** Matched keywords = `{matched_keywords if matched_keywords else ['none (defaulted to Real-World Lookup)']}`"
         )
+
+        if risk_assessment:
+            st.markdown("**⚖️ Multi-Factor Weighted Risk Scoring Breakdown:**")
+            st.caption(
+                "Thresholds: `0–19 = LOW RISK` | `20–44 = CAUTION` | `45–74 = HIGH RISK` | `75–100 = CRITICAL THREAT`"
+            )
+            if risk_assessment.get("breakdown"):
+                st.table(risk_assessment["breakdown"])
+            else:
+                st.write("No weighted risk indicators triggered (`Score: 0 / 100`).")
 
         st.markdown("**🛠️ Tool Invocations & Intermediate Agent Observations:**")
         if tool_logs:
@@ -561,7 +805,7 @@ with st.sidebar:
     st.toggle(
         "Professor X-Ray Mode",
         key="xray_mode",
-        help="Auto-expands live agent pipeline steps, tool calls, latency, and memory state.",
+        help="Auto-expands live agent pipeline steps, weighted risk math, tool calls, and memory state.",
     )
 
     st.markdown("---")
@@ -655,41 +899,51 @@ tab_scan, tab_practice, tab_chat, tab_safety = st.tabs([
 ])
 
 # ===========================================================================
-# TAB 1: REAL-WORLD MESSAGE & LINK SCANNER (Tools 1 & 2 + Live Pipeline)
+# TAB 1: REAL-WORLD MESSAGE & LINK SCANNER (Weighted Multi-Level Scoring)
 # ===========================================================================
 with tab_scan:
     st.markdown("### Paste Any Suspicious Text, Email, Link, or Phone Number")
     st.write(
         "Received a strange text message, voicemail, or email? Paste it in the box below and click **Check If This Is Safe**. "
-        "We will scan it for red flags and search official **FTC and AARP** scam alerts."
+        "We weigh multiple indicators and search official **FTC and AARP** scam alerts."
     )
 
     st.markdown("**Try a quick example:**")
     ex_col1, ex_col2, ex_col3 = st.columns(3)
     with ex_col1:
-        if st.button("📱 Fake Bank Text", use_container_width=True):
-            st.session_state.scanner_text = (
+        st.button(
+            "📱 Fake Bank Text",
+            use_container_width=True,
+            on_click=set_scanner_example,
+            args=(
                 "URGENT: Your Chase bank account is locked due to suspicious activity. "
-                "Verify your account immediately at http://fake-bank-alert.com or call 1-800-555-0199."
-            )
-            st.rerun()
+                "Verify your account immediately at http://fake-bank-alert.com or call 1-800-555-0199.",
+            ),
+        )
     with ex_col2:
-        if st.button("🏛️ Fake IRS Arrest Call", use_container_width=True):
-            st.session_state.scanner_text = (
+        st.button(
+            "🏛️ Fake IRS Arrest Call",
+            use_container_width=True,
+            on_click=set_scanner_example,
+            args=(
                 "Final Notice from IRS: An arrest warrant has been issued in your name. "
-                "Purchase $1,000 in Target gift cards immediately to avoid police arrest."
-            )
-            st.rerun()
+                "Purchase $1,000 in Target gift cards immediately to avoid police arrest.",
+            ),
+        )
     with ex_col3:
-        if st.button("✉️ Safe Family Message", use_container_width=True):
-            st.session_state.scanner_text = (
-                "Hi Mom! Just checking in to see if you are still free for Sunday dinner at 5 PM. Love you!"
-            )
-            st.rerun()
+        st.button(
+            "✉️ Safe Family Message",
+            use_container_width=True,
+            on_click=set_scanner_example,
+            args=(
+                "Hi Mom! Just checking in to see if you are still free for Sunday dinner at 5 PM. Love you!",
+            ),
+        )
 
+    # Directly bound to st.session_state.scanner_text via key="scanner_text"
     msg_to_check = st.text_area(
         "Message or link to inspect:",
-        value=st.session_state.scanner_text,
+        key="scanner_text",
         height=140,
         placeholder="Example: 'URGENT: Your bank account is locked. Click http://verify-now.com...'",
     )
@@ -698,17 +952,15 @@ with tab_scan:
     with btn_col1:
         scan_clicked = st.button("🔍 Check If This Is Safe", type="primary", use_container_width=True)
     with btn_col2:
-        if st.button("Clear Box", use_container_width=True):
-            st.session_state.scanner_text = ""
-            st.rerun()
+        st.button("Clear Box", use_container_width=True, on_click=clear_scanner_box)
 
     if scan_clicked:
-        st.session_state.scanner_text = msg_to_check
         t_guard_start = time.perf_counter()
         is_valid, validation_msg = validate_and_screen_input(msg_to_check)
         t_guard = round((time.perf_counter() - t_guard_start) * 1000, 1)
 
         if not is_valid:
+            st.session_state.last_scan_result = None
             st.error(validation_msg)
         else:
             t_router_start = time.perf_counter()
@@ -724,15 +976,15 @@ with tab_scan:
                 st.write("✅ **Stage 1 (PII & Safety Guard):** Passed input boundary checks.")
                 st.write(f"🧭 **Stage 2 (Intent Router):** Classified as **{detected_intent}**.")
 
-                # Step A: Run Tool 2 (Regex Safety Analyzer)
+                # Step A: Run Tool 2 (Safety Analyzer)
                 safety_result = analyze_safety(msg_to_check)
                 tool_logs.append({
                     "tool": "SafetyAnalyzer",
                     "input": msg_to_check,
                     "output": str(safety_result),
-                    "source": "src/tools/safety_analyzer.py (Regex Engine)",
+                    "source": "src/tools/safety_analyzer.py (Pattern Extractor)",
                 })
-                st.write(f"🛠️ **Stage 3 (`SafetyAnalyzer`):** Found {len(safety_result.get('flags_detected', []))} indicator(s).")
+                st.write(f"🛠️ **Stage 3 (`SafetyAnalyzer`):** Extracted {len(safety_result.get('flags_detected', []))} indicator(s).")
 
                 # Step B: Run Tool 1 (FTC/AARP Lookup with automatic JSON Fallback)
                 lookup_result = lookup_scam_database(msg_to_check[:140])
@@ -748,13 +1000,14 @@ with tab_scan:
                 agent = load_cached_agent()
                 ai_explanation = None
                 if agent and os.getenv("OPENAI_API_KEY"):
-                    st.write("🤖 **Stage 5 (LangChain `AgentExecutor`):** Synthesizing plain-English guidance...")
+                    st.write("🤖 **Stage 5 (LangChain `AgentExecutor`):** Weighing context & generating guidance...")
                     try:
                         agent_out = agent.invoke({
                             "input": (
                                 "A senior user asked you to check this message for scams. "
+                                "Weigh all context carefully—distinguish between routine policy/service updates and genuine phishing or coercion. "
                                 "Explain clearly in warm, plain, easy-to-read bullet points whether it is dangerous, "
-                                "list the exact red flags, and give 2 simple safe actions they should take:\n\n"
+                                "list any red flags, and give 2 simple safe actions they should take:\n\n"
                                 f"Message: {msg_to_check}"
                             )
                         })
@@ -769,71 +1022,95 @@ with tab_scan:
                     except Exception:
                         ai_explanation = None
 
+                # Step D: Compute Multi-Level Weighted Risk Assessment
+                weighted_risk = assess_weighted_risk(msg_to_check, safety_result, ai_explanation)
+                st.write(
+                    f"⚖️ **Stage 6 (Weighted Risk Scorer):** Score **{weighted_risk['risk_score']}/100** "
+                    f"→ Tier **{weighted_risk['risk_tier']}**."
+                )
+
                 t_agent = round((time.perf_counter() - t_agent_start) * 1000, 1)
-                status.update(label=f"Verification Pipeline Complete ({round(t_guard + t_router + t_agent, 1)} ms)", state="complete")
-
-            # Render Clear Visual Verdict Card
-            flags = safety_result.get("flags_detected", [])
-            is_risky = safety_result.get("is_risky", False)
-
-            if is_risky:
-                pills_html = "".join([f'<span class="flag-pill">🚩 {f}</span>' for f in flags])
-                st.markdown(
-                    f"""
-                    <div class="verdict-danger">
-                        <h3>🚨 HIGH RISK — Likely a Scam!</h3>
-                        <p><strong>Do NOT click any links, call unknown numbers, or send money.</strong></p>
-                        <p><strong>Warning Signs Found:</strong><br>{pills_html}</p>
-                    </div>
-                    """,
-                    unsafe_allow_html=True,
-                )
-            else:
-                st.markdown(
-                    """
-                    <div class="verdict-safe">
-                        <h3>✅ No Immediate Technical Red Flags Found</h3>
-                        <p>We did not detect suspicious web links, urgent payment demands, or scam keywords in this text.
-                        However, always stay cautious if someone asks for money or personal details.</p>
-                    </div>
-                    """,
-                    unsafe_allow_html=True,
+                status.update(
+                    label=f"Verification Complete — {weighted_risk['risk_tier']} ({round(t_guard + t_router + t_agent, 1)} ms)",
+                    state="complete",
                 )
 
-            # Detailed Plain-English AI Guidance
-            st.markdown("#### 📋 Step-by-Step Guidance")
-            if ai_explanation:
-                st.markdown(ai_explanation)
-            else:
-                st.write(safety_result.get("message", ""))
-                if is_risky:
-                    st.markdown(
-                        "- **Stop & Pause:** Scammers create false panic so you won't stop to think.\n"
-                        "- **Verify Independently:** Call your bank, agency, or family member using a trusted number you already know."
-                    )
+            st.session_state.last_scan_result = {
+                "weighted_risk": weighted_risk,
+                "safety_result": safety_result,
+                "lookup_result": lookup_result,
+                "ai_explanation": ai_explanation,
+                "detected_intent": detected_intent,
+                "matched_kws": matched_kws,
+                "timings_ms": {"guard": t_guard, "router": t_router, "agent": t_agent},
+                "tool_logs": tool_logs,
+            }
 
-            # Live Threat Intelligence & Fallback Transparency Panel
-            source_label = (
-                "🌐 Live FTC & AARP Threat Search (Tavily API)"
-                if lookup_result.get("status") == "success"
-                else "📂 Offline Verified Scam Database (Automatic Fallback Active)"
-            )
-            with st.expander(f"🔎 Threat Intelligence Source: {source_label}", expanded=True):
-                st.write(lookup_result.get("data", ""))
+    # Render Persisted Scan Verdict (Clears cleanly when Clear Box is clicked)
+    if st.session_state.last_scan_result:
+        scan_data = st.session_state.last_scan_result
+        wr = scan_data["weighted_risk"]
+        flags = wr["flags_detected"]
+        tier = wr["risk_tier"]
 
-            # Full Under-the-Hood Agent Pipeline Trace
-            render_pipeline_trace(
-                trace_title="Message & Link Verification",
-                intent_label=detected_intent,
-                matched_keywords=matched_kws,
-                timings_ms={"guard": t_guard, "router": t_router, "agent": t_agent},
-                tool_logs=tool_logs,
-                memory_snapshot={
-                    "scanner_flags_count": len(flags),
-                    "lookup_source": lookup_result.get("status", "fallback"),
-                    "rl_session_state": st.session_state.user_state.get_summary(),
-                },
-            )
+        pill_cls = "flag-pill" if tier in ("HIGH RISK", "CRITICAL THREAT") else "flag-pill-muted"
+        pills_html = "".join([f'<span class="{pill_cls}">🔎 {f}</span>' for f in flags])
+        indicators_block = (
+            f"<p><strong>Keywords & Signals Evaluated:</strong><br>{pills_html}</p>"
+            if flags
+            else "<p>No suspicious links, phone numbers, or pressure keywords detected.</p>"
+        )
+
+        st.markdown(
+            f"""
+            <div class="{wr['css_class']}">
+                <div class="risk-badge">Risk Level: {tier} • Weighted Score: {wr['risk_score']} / 100</div>
+                <h3>{wr['headline']}</h3>
+                <p><strong>{wr['action_summary']}</strong></p>
+                {indicators_block}
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+
+        # Detailed Plain-English AI Guidance
+        st.markdown("#### 📋 Step-by-Step Guidance")
+        if scan_data["ai_explanation"]:
+            st.markdown(scan_data["ai_explanation"])
+        else:
+            st.write(scan_data["safety_result"].get("message", ""))
+            if tier in ("HIGH RISK", "CRITICAL THREAT", "CAUTION"):
+                st.markdown(
+                    "- **Stop & Pause:** Never rush when a message mentions urgency, links, or account changes.\n"
+                    "- **Verify Independently:** Open your browser or call the official number on the back of your bank card instead of using links in the message."
+                )
+
+        # Live Threat Intelligence & Fallback Transparency Panel
+        lookup_result = scan_data["lookup_result"]
+        source_label = (
+            "🌐 Live FTC & AARP Threat Search (Tavily API)"
+            if lookup_result.get("status") == "success"
+            else "📂 Offline Verified Scam Database (Automatic Fallback Active)"
+        )
+        with st.expander(f"🔎 Threat Intelligence Source: {source_label}", expanded=True):
+            st.write(lookup_result.get("data", ""))
+
+        # Full Under-the-Hood Agent Pipeline Trace
+        render_pipeline_trace(
+            trace_title="Message & Link Verification",
+            intent_label=scan_data["detected_intent"],
+            matched_keywords=scan_data["matched_kws"],
+            timings_ms=scan_data["timings_ms"],
+            tool_logs=scan_data["tool_logs"],
+            memory_snapshot={
+                "weighted_risk_score": wr["risk_score"],
+                "risk_tier": wr["risk_tier"],
+                "indicators_count": len(flags),
+                "lookup_source": lookup_result.get("status", "fallback"),
+                "rl_session_state": st.session_state.user_state.get_summary(),
+            },
+            risk_assessment=wr,
+        )
 
 # ===========================================================================
 # TAB 2: INTERACTIVE SIMULATION & ADAPTIVE TRAINING (Stream 3 RL Loop)
@@ -1093,7 +1370,7 @@ with tab_safety:
     with col_s1:
         st.markdown("#### ✅ What ScamGuard AI Does")
         st.markdown(
-            "- **Scans suspicious links & phone numbers** using regex threat detection.\n"
+            "- **Weighs multiple threat signals** into 4 calibrated tiers (`Low Risk`, `Caution`, `High Risk`, `Critical Threat`).\n"
             "- **Searches live FTC & AARP scam advisories** with automatic offline JSON fallback.\n"
             "- **Provides safe roleplay training** that adapts difficulty as your confidence grows.\n"
             "- **Exposes live agent reasoning & tool calls** via Professor X-Ray Mode."
@@ -1121,13 +1398,13 @@ with tab_safety:
             Router [label="2. Intent Classifier\n(Practice vs. Lookup)"];
             Agent [label="3. LangChain AgentExecutor\n(gpt-4o-mini, temp=0.3)", fillcolor="#312E81", color="#A5B4FC"];
             Tool1 [label="Tool 1: ScamDatabaseLookup\n(Tavily FTC/AARP + JSON Fallback)"];
-            Tool2 [label="Tool 2: SafetyAnalyzer\n(Regex URL / Phone / Urgency)"];
+            Tool2 [label="Tool 2: SafetyAnalyzer\n(Weighted Multi-Factor Scorer)"];
             Memory [label="4. Dual Memory & RL State\n(BufferMemory + UserSessionState)", fillcolor="#064E3B", color="#6EE7B7"];
-            Output [label="5. Accessible Response\n+ Live X-Ray Pipeline Trace", fillcolor="#1D4ED8", color="#93C5FD"];
+            Output [label="5. 4-Tier Verdict Banner\n+ Live X-Ray Pipeline Trace", fillcolor="#1D4ED8", color="#93C5FD"];
 
             User -> Guard -> Router -> Agent;
             Agent -> Tool1 [label="Threat Intel"];
-            Agent -> Tool2 [label="Pattern Scan"];
+            Agent -> Tool2 [label="Weighted Scan"];
             Tool1 -> Agent;
             Tool2 -> Agent;
             Agent -> Memory -> Output;
@@ -1140,6 +1417,6 @@ with tab_safety:
     st.markdown(
         "- **Project Title:** ScamGuard AI — Interactive Learning Companion & Security Assistant for Seniors (Option 4)\n"
         "- **Team Name:** Data Proxy\n"
-        "- **Architecture:** LangChain Tool-Calling Agent (`gpt-4o-mini`), Intent Router, Tavily Search API + JSON Fallback, Regex Safety Analyzer, Pydantic Adaptive Memory\n"
+        "- **Architecture:** LangChain Tool-Calling Agent (`gpt-4o-mini`), Intent Router, Tavily Search API + JSON Fallback, Weighted Safety Analyzer, Pydantic Adaptive Memory\n"
         "- **Group Members:** Brandon Matias, Elijah Raines, Jonah Joseph, Fifehanmi Ogedengbe, and Justin Davis"
     )
