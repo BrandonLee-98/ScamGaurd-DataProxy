@@ -5,9 +5,10 @@ from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
 from langchain_classic.agents import AgentExecutor, create_tool_calling_agent
 from langchain_classic.memory import ConversationBufferMemory
 
-# Import your custom tools built in Phase 1
+# Import custom tools built in Phase 1
 from src.tools.safety_analyzer import analyze_safety
 from src.tools.scam_lookup import lookup_scam_database
+
 
 def classify_user_intent(prompt: str) -> str:
     """
@@ -23,28 +24,31 @@ def classify_user_intent(prompt: str) -> str:
 
     return "Real-World Lookup"
 
+
 def initialize_scamguard_agent():
     """
-    Initializes the OpenAI tool-calling agent, memory, and routing tools.
+    Initializes the OpenAI tool-calling agent, memory, and routing tools
+    with intermediate step tracing enabled for UI transparency.
     """
     llm = ChatOpenAI(
         model="gpt-4o-mini",
         temperature=0.3,
-        openai_api_key=os.getenv("OPENAI_API_KEY")
+        request_timeout=30,
+        openai_api_key=os.getenv("OPENAI_API_KEY"),
     )
 
-    # Wrap your custom Python functions into LangChain tools
+    # Wrap custom Python functions into LangChain tools
     tools = [
         Tool(
             name="SafetyAnalyzer",
             func=lambda text: str(analyze_safety(text)),
-            description="Analyzes input messages, text, links, or phone numbers for phishing indicators, fake domains, and urgency pressure tactics."
+            description="Analyzes input messages, text, links, or phone numbers for phishing indicators, fake domains, and urgency pressure tactics.",
         ),
         Tool(
             name="ScamDatabaseLookup",
             func=lambda query: str(lookup_scam_database(query)),
-            description="Searches live FTC/AARP threat intelligence and local backup databases for known financial and social engineering scam types."
-        )
+            description="Searches live FTC/AARP threat intelligence and local backup databases for known financial and social engineering scam types.",
+        ),
     ]
 
     # Set up prompt template for tool-calling agent
@@ -57,17 +61,25 @@ def initialize_scamguard_agent():
 
     # Build tool-calling agent and executor
     agent = create_tool_calling_agent(llm, tools, prompt)
-    memory = ConversationBufferMemory(memory_key="chat_history", return_messages=True)
+
+    # output_key="output" is required when return_intermediate_steps=True
+    memory = ConversationBufferMemory(
+        memory_key="chat_history",
+        output_key="output",
+        return_messages=True,
+    )
 
     agent_executor = AgentExecutor(
         agent=agent,
         tools=tools,
         memory=memory,
         verbose=True,
-        handle_parsing_errors=True
+        return_intermediate_steps=True,
+        handle_parsing_errors=True,
     )
 
     return agent_executor
+
 
 if __name__ == "__main__":
     print("Initializing ScamGuard AI Core...")
