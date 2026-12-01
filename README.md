@@ -22,11 +22,37 @@ Experience **ScamGuard AI** directly in your browser—no local installation req
 👉 **[Launch ScamGuard AI Live Web App](https://scamguard-dataproxy.streamlit.app/)** (`https://scamguard-dataproxy.streamlit.app/`)
 
 ### Quick Guide to Exploring the App
-* **🔍 Tab 1 — Check a Message or Link:** Paste any suspicious text, email, link, or phone number (or click a one-tap example) to watch the **LangChain Tool-Calling Agent** orchestrate weighted risk scoring ($0\text{--}100$) and live FTC/AARP threat checks.
-* **🎯 Tab 2 — Practice Spotting Scams:** Train in a zero-risk simulation environment where an adaptive reinforcement loop scales difficulty from **Beginner** $\rightarrow$ **Intermediate** $\rightarrow$ **Advanced**.
+* **🔍 Tab 1 — Check a Message or Link:** Paste any suspicious text, email, link, or phone number (or click a one-tap example) to watch the **LangChain Tool-Calling Agent** orchestrate weighted risk scoring (0–100) and live FTC/AARP threat checks.
+* **🎯 Tab 2 — Practice Spotting Scams:** Train in a zero-risk simulation environment where an adaptive reinforcement loop scales difficulty from **Beginner** → **Intermediate** → **Advanced**.
 * **💬 Tab 3 — Ask ScamGuard AI:** Chat naturally with the assistant while the **Intent Router** routes requests to the autonomous agent for either practice roleplay or real-world scam lookups.
-* **🤖 Tab 4 — Agent Architecture & Safety:** View the interactive **Agent Blueprint**, Graphviz pipeline topology, and strict safety guardrails.
+* **🧩 Tab 4 — Agent Architecture & Safety:** View the interactive **Agent Blueprint**, Graphviz pipeline topology, and strict safety guardrails.
 * **🔬 Sidebar — Professor X-Ray Mode:** Toggle **Professor X-Ray Mode** in the left sidebar to auto-expand live pipeline steppers, agent responsibilities, millisecond latency metrics, weighted risk score tables, LangChain `intermediate_steps` tool calls, and live memory snapshots.
+
+---
+
+## 💻 Local Setup & Installation
+
+To run **ScamGuard AI** locally for development or grading:
+
+```bash
+# 1. Clone the repository
+git clone https://github.com/BrandonLee-98/ScamGaurd-DataProxy.git
+cd ScamGaurd-DataProxy
+
+# 2. Install dependencies
+pip install -r requirements.txt
+
+# 3. Configure environment variables (copy .env.example to .env)
+# OPENAI_API_KEY=your_openai_api_key_here
+# SEARCH_API_KEY=your_tavily_api_key_here
+
+# 4. Launch the Streamlit web app (Recommended)
+streamlit run app.py
+
+# Optional: Run the CLI simulation runner or verify core agent initialization
+python -m src.simulation
+python -m src.core
+```
 
 ---
 
@@ -34,49 +60,22 @@ Experience **ScamGuard AI** directly in your browser—no local installation req
 
 **ScamGuard AI** is an adaptive, senior-friendly digital safety companion designed to help older adults recognize, verify, and protect themselves against financial fraud and social engineering. Rather than relying on a static single-prompt chatbot or rigid keyword scripts, the system centers on an **autonomous tool-calling AI agent** operating across two integrated modes:
 
-1. **🔍 Real-World Verification Mode:** Evaluates suspicious texts, emails, URLs, and phone numbers using a calibrated **4-Tier Multi-Factor Weighted Risk Engine** ($0\text{--}100$ scale) paired with live FTC/AARP fraud advisories and agent-reconciled plain-English guidance.
+1. **🔍 Real-World Verification Mode:** Evaluates suspicious texts, emails, URLs, and phone numbers using a calibrated **4-Tier Multi-Factor Weighted Risk Engine** (0–100 scale) paired with live FTC/AARP fraud advisories and agent-reconciled plain-English guidance.
 2. **🎯 Interactive Simulation Mode:** Provides a safe, zero-risk practice environment where seniors build confidence spotting common scams while an adaptive reinforcement loop dynamically adjusts scenario difficulty.
 
 ---
 
 ## 🤖 AI Agent Architecture: Type, Pipeline Location & Responsibilities
 
-This project demonstrates a production-grade **Agentic AI Pipeline** where an autonomous reasoning agent orchestrates external tools, memory, and safety guardrails.
+This project demonstrates an **Agentic AI Pipeline** where an autonomous reasoning agent orchestrates external tools, memory, and safety guardrails.
 
 ### 1. What Kind of Agent Is Implemented?
-* **Architecture Type:** **Tool-Calling Autonomous Agent** (OpenAI Function-Calling / ReAct-style *Reason $\rightarrow$ Act $\rightarrow$ Observe $\rightarrow$ Synthesize* loop) implemented via LangChain's `create_tool_calling_agent` and `AgentExecutor` (`src/core.py`).
+* **Architecture Type:** **Tool-Calling Autonomous Agent** (OpenAI Function-Calling / ReAct-style *Reason → Act → Observe → Synthesize* loop) implemented via LangChain's `create_tool_calling_agent` and `AgentExecutor` (`src/core.py`).
 * **Cognitive Model:** Powered by `gpt-4o-mini` (`temperature=0.3` for consistent, low-hallucination safety analysis) with `return_intermediate_steps=True` and an internal `agent_scratchpad`.
 * **Hybrid Memory & Policy Pairing:** Combines short-term conversational state (`ConversationBufferMemory`) with a Pydantic-backed adaptive reinforcement policy (`UserSessionState` in `src/memory.py`).
 
 ### 2. Where Is the Agent Located in the Pipeline?
-The **LangChain Tool-Calling Agent** serves as **Stage 3 (The Cognitive Orchestration Core)**—sandwiched *downstream* of deterministic input guardrails and intent routing (Stages 1–2), governing bidirectional tool invocations, and feeding reconciled outputs into memory and the accessible UI (Stages 4–5):
-
-```text
-┌────────────────────┐      ┌──────────────────────┐      ┌───────────────────────────┐
-│   Senior User UI   │─────▶│ STAGE 1: PII & Safety│─────▶│ STAGE 2: Intent Classifier│
-│ (Dark/Light WCAG)  │      │ Guard (SSN/Card Stop)│      │  (Practice vs. Lookup)    │
-└────────────────────┘      └──────────────────────┘      └─────────────┬─────────────┘
-                                                                        │ Routed Intent
-                                                                        ▼
-                                         ┌──────────────────────────────────────────────┐
-                                         │   STAGE 3: LANGCHAIN TOOL-CALLING AGENT      │
-                                         │   (create_tool_calling_agent | gpt-4o-mini)  │
-                                         │   • Iterative agent_scratchpad Reasoning     │
-                                         │   • Autonomous Tool Selection & Fusion       │
-                                         └───────────┬──────────────────────┬───────────┘
-                                  Action / Obs       │                      │ Action / Obs
-                                  ┌──────────────────▼──┐                ┌──▼──────────────────┐
-                                  │ TOOL A:             │                │ TOOL B:             │
-                                  │ SafetyAnalyzer      │                │ ScamDatabaseLookup  │
-                                  │ (Weighted 0-100)    │                │ (Tavily + JSON)     │
-                                  └─────────────────────┘                └─────────────────────┘
-                                                                        │ Reconciled Output
-                                                                        ▼
-┌────────────────────┐      ┌──────────────────────┐      ┌───────────────────────────┐
-│ STAGE 5: Accessible│◀─────│ STAGE 4: Dual Memory │◀─────│  Context & Verdict Fusion │
-│ 4-Tier UI & X-Ray  │      │ & Adaptive RL Policy │      │  (False-Positive Check)   │
-└────────────────────┘      └──────────────────────┘      └───────────────────────────┘
-```
+The **LangChain Tool-Calling Agent** serves as **Stage 3 (The Cognitive Orchestration Core)**—sandwiched *downstream* of deterministic input guardrails and intent routing (Stages 1–2), governing bidirectional tool invocations, and feeding reconciled outputs into memory and the accessible UI (Stages 4–5).
 
 ### 3. What Exactly Is the Agent Responsible For?
 
@@ -89,35 +88,23 @@ The **LangChain Tool-Calling Agent** serves as **Stage 3 (The Cognitive Orchestr
 
 ---
 
-## ✨ Key Features & Capabilities
-
-* **👵 Senior-First Adaptive Dark & Light Mode UI (`app.py`):** High-contrast WCAG AAA layout engineered for seamless readability in both Dark and Light themes, featuring a one-click **Reading Comfort** toggle (`18px` Standard vs. `21px` Extra Large), tactile buttons, and one-click input clearing.
-* **⚖️ 4-Tier Multi-Factor Weighted Risk Engine (`src/tools/safety_analyzer.py` & `app.py`):** Scores messages on a $0\text{--}100$ scale by weighing severe coercion demands, spoofed URLs, urgency pressure, multi-vector combinations, and benign policy context—classifying threats into **Low Risk ($0\text{--}19$)**, **Caution ($20\text{--}44$)**, **High Risk ($45\text{--}74$)**, and **Critical Threat ($75\text{--}100$)**.
-* **🔬 Under-the-Hood Pipeline & X-Ray Transparency (`src/core.py` & `app.py`):** Exposes real-time `st.status` pipeline execution, a persistent **Pipeline Topology Strip**, LangChain `return_intermediate_steps=True` tool arguments/observations, stage-by-stage latency, weighted scoring breakdowns, and an embedded Graphviz architecture diagram.
-* **🧭 Intelligent Intent Routing (`src/core.py`):** Automatically classifies user prompts into **Practice Mode** or **Real-World Lookup** prior to invoking `AgentExecutor`.
-* **📈 Adaptive Reinforcement Learning (`src/memory.py` & `src/simulation.py`):** Uses a Pydantic-backed `UserSessionState` tracker to monitor accuracy, attempt history, and hint usage—automatically advancing learners from **Beginner** $\rightarrow$ **Intermediate** $\rightarrow$ **Advanced**.
-* **🌐 Live Threat Intelligence + Offline Fallback (`src/tools/scam_lookup.py`):** Queries verified FTC and AARP scam alerts via the Tavily Search API, with automatic `try/except` failover to a curated local JSON database (`scam_database.json`) if offline or rate-limited.
-* **🛑 Privacy & Safety Guardrails (`app.py`):** Automatically blocks accidental submissions containing Social Security Numbers (`XXX-XX-XXXX`) or 16-digit payment card numbers before they reach the LLM, refuses unsafe prompts, and explains every risk decision transparently.
-
----
-
 ## 🧰 External Tools Orchestrated by the Agent
 
 | Tool Name | Source File | Purpose & Trigger | Error Handling & Fallback |
 | :--- | :--- | :--- | :--- |
 | **`ScamDatabaseLookup`** | `src/tools/scam_lookup.py` | Queries live **FTC & AARP** advisories via `tavily-python` when the agent needs external fraud intelligence. | Intercepts network timeouts, rate limits, or missing keys and falls back to `src/tools/scam_database.json`. |
-| **`SafetyAnalyzer`** | `src/tools/safety_analyzer.py` | Extracts URLs, phone numbers, coercion tactics, and benign policy cues into a weighted $0\text{--}100$ score across 4 risk tiers. | Catches malformed or empty inputs and returns a safe structured fallback response without crashing. |
+| **`SafetyAnalyzer`** | `src/tools/safety_analyzer.py` | Extracts URLs, phone numbers, coercion tactics, and benign policy cues into a weighted 0–100 score across 4 risk tiers. | Catches malformed or empty inputs and returns a safe structured fallback response without crashing. |
 
 ---
 
 ## 📂 Repository Structure
 
 ```text
-scamguard-itai2376-dataproxy/
+ScamGaurd-DataProxy/
 ├── app.py                        # Senior-accessible Streamlit UI, Agent Blueprint & X-Ray inspector
 ├── requirements.txt              # Project dependencies
 ├── .env.example                  # Environment variable template
-├── README.md                     # Agent architecture docs, live app link & team contributions
+├── README.md                     # Agent architecture docs, setup instructions & team contributions
 └── src/
     ├── __init__.py
     ├── core.py                   # LangChain Tool-Calling Agent (gpt-4o-mini), scratchpad trace & router
