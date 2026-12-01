@@ -106,7 +106,6 @@ ScamGaurd-DataProxy/
 ├── .env.example                  # Environment variable template
 ├── README.md                     # Agent architecture docs, setup instructions & team contributions
 └── src/
-    ├── __init__.py
     ├── core.py                   # LangChain Tool-Calling Agent (gpt-4o-mini), scratchpad trace & router
     ├── memory.py                 # Pydantic UserSessionState & adaptive difficulty scaling
     ├── simulation.py             # Multi-scenario interactive training runner
@@ -115,9 +114,10 @@ ScamGaurd-DataProxy/
     │   ├── scam_lookup.py        # Tavily FTC/AARP search tool with JSON fallback
     │   ├── scam_database.json    # Offline structured senior scam knowledge base
     │   └── safety_analyzer.py    # Weighted multi-factor risk scorer & pattern extractor
-    ├── safety/
-    │   └── __init__.py
-    └── tests/                    # Unit & integration validation scripts
+    ├── tests/                    # Unit & integration validation scripts
+    │   └── test_scamguard.ipynb  # Interactive Test Suite
+    └── examples/
+        └── ScamGuard_Scenario_Library.PDF # Scenario Library Reference
 ```
 
 ---
