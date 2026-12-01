@@ -110,7 +110,6 @@ ScamGaurd-DataProxy/
     ├── memory.py                 # Pydantic UserSessionState & adaptive difficulty scaling
     ├── simulation.py             # Multi-scenario interactive training runner
     ├── tools/
-    │   ├── __init__.py
     │   ├── scam_lookup.py        # Tavily FTC/AARP search tool with JSON fallback
     │   ├── scam_database.json    # Offline structured senior scam knowledge base
     │   └── safety_analyzer.py    # Weighted multi-factor risk scorer & pattern extractor
