@@ -37,8 +37,8 @@ To run **ScamGuard AI** locally for development or grading:
 
 ```bash
 # 1. Clone the repository
-git clone https://github.com/BrandonLee-98/ScamGaurd-DataProxy.git
-cd ScamGaurd-DataProxy
+git clone https://github.com/BrandonLee-98/ScamGuard-DataProxy.git
+cd ScamGuard-DataProxy
 
 # 2. Install dependencies
 pip install -r requirements.txt
@@ -101,7 +101,7 @@ The **LangChain Tool-Calling Agent** serves as **Stage 3 (The Cognitive Orchestr
 ## 📂 Repository Structure
 
 ```text
-ScamGaurd-DataProxy/
+ScamGuard-DataProxy/
 ├── app.py                        # Senior-accessible Streamlit UI, Agent Blueprint & X-Ray inspector
 ├── requirements.txt              # Project dependencies
 ├── .env.example                  # Environment variable template
